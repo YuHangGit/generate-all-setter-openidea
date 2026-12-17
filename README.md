@@ -35,11 +35,11 @@ user.setActive(false);
 
 ## Settings
 
-In plugin settings, select the test framework, enable Guava factories if available, or set **Default expressions by type** to a JSON object such as `{"String":"\"sample\"","int":"42"}`. The custom template accepts `$className`, `$variableName` and a single `#foreach($field in $fields)...#end` loop with `$field.name`, `$field.type`, `$field.getter`, `$field.setter` and `$field.value`. Templates are text substitutions. Arbitrary Velocity directives and scripts are unsupported.
+In plugin settings, select the test framework, enable Guava factories if available, or set **Default expressions by type** to a JSON object such as `{"String":"\"sample\"","int":"42"}`. The custom template accepts `$className`, `$variableName` and a single `#foreach($field in $fields)...#end` loop with `$field.name`, `$field.type`, `$field.getter`, `$field.setter` and `$field.value`. You can also use the upstream setter example with a line-oriented `#foreach($method in $theClass.methods)` loop, setter name checks, parameter type comparisons and literal defaults. This restricted interpreter cannot execute scripts or arbitrary Velocity expressions.
 
 ## Scope and permissions
 
-The plugin reads source declarations, common Lombok annotations and source-visible parent classes. It uses the project index for completions and can query the language server for actions. Results depend on available source and indexing. Try the command on the declaration if a completion is missing. Compiled dependencies without readable source, advanced generic inference, custom annotation processors, complex expressions and dynamic Groovy metaprogramming may require manual edits. Review the generated code, especially placeholder arguments and default values.
+The plugin reads source declarations, common Lombok annotations and source-visible parent classes. It uses the project index for completions and can query the language server for actions. Results depend on available source and indexing. Try the command on the declaration if a completion is missing. For compiled dependencies, actions can use method signatures exposed by JDT virtual documents. Missing signatures, advanced generic inference, custom annotation processors, complex expressions and dynamic Groovy metaprogramming may require manual edits. Review the generated code, especially placeholder arguments and default values.
 
 - `project.read` looks up source types, imports and build dependencies.
 - `code.semantics` locates type definitions through the IDE in trusted projects.

@@ -95,7 +95,8 @@ pub fn context(src: &str, at: usize, lang: &str) -> Context {
         && s.chars().all(ident)
         && src[at..right]
             .trim()
-            .trim_end_matches(';')
+            .strip_suffix(';')
+            .unwrap_or_else(|| src[at..right].trim())
             .trim()
             .is_empty()
         && t[..caret]
@@ -108,6 +109,7 @@ pub fn context(src: &str, at: usize, lang: &str) -> Context {
     }
     // Only retain declarations from blocks still open at the caret.
     let mut scopes = vec![0];
+    let mut params_start = BTreeMap::new();
     let mut open = vec![];
     let mut paired = BTreeMap::new();
     let mut parens = vec![];
@@ -132,7 +134,7 @@ pub fn context(src: &str, at: usize, lang: &str) -> Context {
             break;
         }
         if t[i] == "{" {
-            scopes.push(c.vars.len());
+            scopes.push(params_start.remove(&p).unwrap_or(c.vars.len()));
             continue;
         }
         if t[i] == "}" {
@@ -167,11 +169,16 @@ pub fn context(src: &str, at: usize, lang: &str) -> Context {
                 if b != "{" {
                     continue;
                 }
+                params_start.entry(pos(src, b)).or_insert(c.vars.len());
                 v.end = pos(src, b) + 1
             } else if t.get(semi) == Some(&";") && lang == "java" {
                 v.end = pos(src, t[semi]) + 1
             } else {
                 v.end = src[v.end..].find('\n').map_or(src.len(), |j| v.end + j)
+            }
+            // An unclosed declaration in the editor is not a statement yet.
+            if lang == "java" && !param_line && t.get(semi) != Some(&";") {
+                continue;
             }
             if p >= line && p <= right && at <= v.end && (c.target.is_none() || at >= p) {
                 c.target = Some(v.clone())
@@ -290,10 +297,16 @@ impl<'a> Sources<'a> {
     fn external(&self, name: &str, at: usize) -> Option<(String, String)> {
         let p = self.project.as_ref()?;
         let mut files = BTreeSet::new();
-        if !self.fast && at < self.doc.text.len() {
+        if !self.fast && at < self.doc.text.len() && self.doc.text.is_char_boundary(at) {
             let point = text::position(&self.doc.text, at);
             if let Ok(locations) = p.lsp_type_definition(&self.doc.path, point) {
                 for loc in locations {
+                    if loc.path.starts_with("jdt://") {
+                        if let Some(src) = binary_bean(p, &loc.path, name) {
+                            return Some((loc.path, src));
+                        }
+                        continue;
+                    }
                     if loc.path != self.doc.path
                         && let Ok(src) = p.read_file(&loc.path)
                         && bean(&src, name, language(&loc.path)).is_some()
@@ -342,6 +355,10 @@ impl<'a> Sources<'a> {
                     }
                 }
             }
+        }
+        // An incomplete search cannot establish that a simple class name is unique.
+        if files.len() > 12 {
+            return None;
         }
         let mut candidates = vec![];
         for path in files.into_iter().take(12) {
@@ -396,7 +413,7 @@ impl<'a> Sources<'a> {
             let parent = self.load(&b.parent, usize::MAX, depth + 1);
             for mut p in parent.props {
                 if !b.props.iter().any(|x| x.name == p.name) {
-                    if b.factory.is_empty() {
+                    if !b.super_builder {
                         p.build.clear()
                     }
                     b.props.push(p)
@@ -435,4 +452,65 @@ pub fn package(src: &str) -> String {
     }
     let r = &t[i + 1..];
     r[..ty_end(r)].concat()
+}
+
+// JDT may expose dependency types only as virtual documents. Read the
+// outline and method signatures without trying to open a virtual URI as a file.
+fn binary_bean(project: &Project, uri: &str, name: &str) -> Option<String> {
+    let symbols = project.lsp_document_symbols(uri).ok()?;
+    let mut methods = Vec::new();
+    for item in symbols
+        .iter()
+        .filter(|s| {
+            s.kind == "method"
+                && s.container
+                    .as_deref()
+                    .is_none_or(|owner| base(owner) == name)
+        })
+        .take(128)
+    {
+        let method = item.name.split('(').next()?.trim();
+        if !method.chars().all(ident) || !["set", "get", "is"].iter().any(|p| method.starts_with(p))
+        {
+            continue;
+        }
+        let signature = project
+            .lsp_hover_info(uri, item.location.range.start)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let signature = signature
+            .lines()
+            .find(|l| l.contains(&format!("{method}(")))
+            .unwrap_or(&item.name);
+        if signature.contains("private ") || signature.contains("static ") {
+            continue;
+        }
+        let Some((left, right)) = signature.split_once('(') else {
+            continue;
+        };
+        let Some((args, after)) = right.split_once(')') else {
+            continue;
+        };
+        let ret = left
+            .split_whitespace()
+            .rev()
+            .nth(1)
+            .or_else(|| after.trim().strip_prefix(':').map(str::trim))
+            .unwrap_or("void");
+        if method.starts_with("set") {
+            let tokens = lex(args);
+            if parts(&tokens).len() != 1 {
+                continue;
+            }
+            let n = ty_end(&tokens);
+            if n == 0 {
+                continue;
+            }
+            methods.push(format!("{ret} {method}({} value);", tokens[..n].concat()))
+        } else if args.is_empty() && ret != "void" {
+            methods.push(format!("{ret} {method}();"))
+        }
+    }
+    (!methods.is_empty()).then(|| format!("class {name} {{ {} }}", methods.join("\n")))
 }

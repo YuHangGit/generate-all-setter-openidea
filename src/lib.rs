@@ -2,6 +2,7 @@
 mod context;
 mod generate;
 mod model;
+mod template;
 use context::*;
 use generate::*;
 use openidea_plugin::{
@@ -67,10 +68,10 @@ fn build(
     c: &Context,
     op: &str,
     at: usize,
-    fast: bool,
+    g: &mut Generator,
 ) -> Result<Vec<TextEdit>, Error> {
     let s = &d.text;
-    let mut g = Generator::new(Sources::new(d, fast))?;
+
     let mut selected = None;
     if op == "from" {
         let target = c.target.as_ref().ok_or("Select a target variable.")?;
@@ -111,7 +112,8 @@ fn build(
     let mut indent = indent_before(s, anchor.start).to_string();
     let (a, b, pre, post) = if let Some((p, _)) = &c.postfix {
         indent = indent_before(s, *p).to_string();
-        let end = at + usize::from(s[at..].starts_with(';'));
+        let rest = s[at..].split('\n').next().unwrap_or("");
+        let end = at + rest.find(';').map_or(0, |i| i + 1);
         (*p, end, String::new(), String::new())
     } else {
         let mut offset = anchor.end;
@@ -161,7 +163,7 @@ fn build(
                 return Ok(with_imports(
                     s,
                     edit(s, offset, offset, block),
-                    g.imports,
+                    std::mem::take(&mut g.imports),
                     nl,
                 ));
             }
@@ -183,7 +185,7 @@ fn build(
     Ok(with_imports(
         s,
         edit(s, a, b, format!("{pre}{body}{post}")),
-        g.imports,
+        std::mem::take(&mut g.imports),
         nl,
     ))
 }
@@ -257,7 +259,16 @@ impl Plugin for GenerateAllSetter {
             );
         }
         let op = host::pick("GenerateAllSetter", &choices)?.ok_or(Error::Cancelled)?;
-        e.apply_edits(doc.version, &build(&doc, &c, &op, at, false)?)?;
+        e.apply_edits(
+            doc.version,
+            &build(
+                &doc,
+                &c,
+                &op,
+                at,
+                &mut Generator::new(Sources::new(&doc, false))?,
+            )?,
+        )?;
         Ok(None)
     }
 }
@@ -285,18 +296,19 @@ impl Providers for GenerateAllSetter {
             return list;
         }
         list.incomplete = true;
-        if key.is_empty() {
-            return list;
-        }
         let c = context(&d.text, offset, &d.language);
         if c.postfix.is_none() {
             return list;
         }
+        // Resolve each bean once per keystroke, even when several postfix items match.
+        let Ok(mut generator) = Generator::new(Sources::new(d, true)) else {
+            return list;
+        };
         for (op, title) in options(d, &c) {
             if name.starts_with(char::is_uppercase) != (op == "allbuilder") {
                 continue;
             }
-            if let Ok(mut edits) = build(d, &c, op, offset, true) {
+            if let Ok(mut edits) = build(d, &c, op, offset, &mut generator) {
                 let change = edits.remove(0);
                 let mut item = CompletionItem::new(op, CompletionKind::Snippet);
                 item.replace = Some(change.range);
@@ -345,7 +357,10 @@ impl Providers for GenerateAllSetter {
         if !options(d, &c).iter().any(|x| x.0 == key) {
             return Err(Error::Stale);
         }
-        a.edits = vec![(d.path.clone(), build(d, &c, key, at, false)?)];
+        a.edits = vec![(
+            d.path.clone(),
+            build(d, &c, key, at, &mut Generator::new(Sources::new(d, false))?)?,
+        )];
         Ok(a)
     }
 }

@@ -23,8 +23,8 @@ pub fn lex(mut s: &str) -> Tokens<'_> {
         }
         let n = if ident(c) {
             s.find(|x| !ident(x)).unwrap_or(s.len())
-        } else if s.starts_with("\"\"\"") {
-            s[3..].find("\"\"\"").map_or(s.len(), |i| i + 6)
+        } else if let Some(rest) = s.strip_prefix("\"\"\"") {
+            rest.find("\"\"\"").map_or(s.len(), |i| i + 6)
         } else if c == '"' || c == '\'' {
             let mut i = 1;
             while i < b.len() {
@@ -185,6 +185,7 @@ pub struct Prop {
 pub struct Bean {
     pub props: Vec<Prop>,
     pub parent: String,
+    pub super_builder: bool,
     pub factory: String,
     pub finish: String,
     pub constant: String,
@@ -312,11 +313,15 @@ pub fn bean(src: &str, ty: &str, lang: &str) -> Option<Bean> {
         return Some(result);
     }
     let ms = members(src, body, kt || groovy);
+    let ann = ann
+        .replace("@lombok.experimental.", "@")
+        .replace("@lombok.", "@");
     let builder = ann.contains("@Builder")
         || ann.contains("@SuperBuilder")
         || ms
             .iter()
             .any(|m| m.contains(&"Builder") && m.contains(&name));
+    result.super_builder = ann.contains("@SuperBuilder");
     let prefix = option(&ann, "setterPrefix", "");
     if builder {
         result.factory = option(&ann, "builderMethodName", "builder");
@@ -397,14 +402,16 @@ pub fn bean(src: &str, ty: &str, lang: &str) -> Option<Bean> {
         if !word(d[n]) || matches!(d[0], "class" | "interface" | "enum" | "return" | "record") {
             continue;
         }
-        let all = format!("{ann}{attrs}");
+        let all = format!("{ann}{attrs}")
+            .replace("@lombok.experimental.", "@")
+            .replace("@lombok.", "@");
         let data = all.contains("@Data");
         let fluent = all.contains("fluent=true");
         let mutable = !raw.contains(&"final") && !all.contains("@Value") && !record;
         let has_set = (groovy || data || all.contains("@Setter"))
             && mutable
-            && !attrs.contains("Setter(AccessLevel.NONE)")
-            && !attrs.contains("Setter(AccessLevel.PRIVATE)");
+            && !all.contains("Setter(AccessLevel.NONE)")
+            && !all.contains("Setter(AccessLevel.PRIVATE)");
         let has_get = record || data || groovy || all.contains("@Getter") || all.contains("@Value");
         for field in parts(&d[n..]) {
             let Some(&key) = field.first().filter(|s| word(s) && !s.starts_with('$')) else {
@@ -434,8 +441,8 @@ pub fn bean(src: &str, ty: &str, lang: &str) -> Option<Bean> {
                 p.chain = all.contains("chain=true") || fluent && !all.contains("chain=false")
             }
             if has_get
-                && !attrs.contains("Getter(AccessLevel.NONE)")
-                && !attrs.contains("Getter(AccessLevel.PRIVATE)")
+                && !all.contains("Getter(AccessLevel.NONE)")
+                && !all.contains("Getter(AccessLevel.PRIVATE)")
             {
                 p.get = if fluent || record {
                     key.into()

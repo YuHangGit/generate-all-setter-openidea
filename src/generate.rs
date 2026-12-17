@@ -61,7 +61,17 @@ impl<'a> Generator<'a> {
         })
     }
     fn fresh(&mut self, name: &str) -> String {
-        let mut v = name.to_string();
+        let mut v = match name {
+            "class" | "default" | "new" | "return" | "switch" | "public" | "private"
+            | "package" | "import" | "abstract" | "void" | "enum" | "record" | "boolean"
+            | "short" | "int" | "byte" | "float" | "double" | "long" | "char" | "static"
+            | "interface" | "final" | "this" | "super" | "native" | "assert" | "case" | "if"
+            | "else" | "synchronized" | "extends" | "implements" | "throw" | "throws" | "break"
+            | "continue" | "while" | "try" | "catch" | "finally" | "instanceof" | "true"
+            | "false" | "null" | "for" | "do" | "protected" | "transient" | "volatile"
+            | "strictfp" | "const" | "goto" => format!("{name}Value"),
+            _ => name.to_string(),
+        };
         let mut i = 2;
         while !self.used.insert(v.clone()) {
             v = format!("{name}{i}");
@@ -78,6 +88,13 @@ impl<'a> Generator<'a> {
             return path.into();
         };
         let text = &self.sources.doc.text;
+        if self
+            .imports
+            .iter()
+            .any(|import| base(import) == simple && import != path)
+        {
+            return path.into();
+        }
         if let Some(conflict) = self.sources.known.get(simple)
             && conflict != path
         {
@@ -129,8 +146,8 @@ impl<'a> Generator<'a> {
                 _ => {}
             }
         }
-        if ty.ends_with("[]") {
-            return format!("new {}[0]", self.import_type(&ty[..ty.len() - 2]));
+        if let Some(element) = ty.strip_suffix("[]") {
+            return format!("new {}[0]", self.import_type(element));
         }
         let short = match t {
             "String" | "CharSequence" => "\"\"",
@@ -243,6 +260,15 @@ impl<'a> Generator<'a> {
         let template = host::setting_string("template").unwrap_or_else(|| {
             "#foreach($field in $fields)$variableName.$field.setter($field.value);\n#end".into()
         });
+        if template.contains("$theClass.methods") {
+            return crate::template::methods(
+                &template,
+                &v.name,
+                &v.ty,
+                &b.props,
+                &self.sources.known,
+            );
+        }
         let tpl = template
             .replace("$className", &v.ty)
             .replace("$variableName", &v.name)
@@ -294,6 +320,8 @@ impl<'a> Generator<'a> {
         c: &Context,
         source: Option<&str>,
     ) -> Result<String, String> {
+        self.used.clear();
+        self.imports.clear();
         self.used
             .extend(c.vars.iter().chain(c.params.iter()).map(|v| v.name.clone()));
         if op == "return" || op.starts_with("convert") {
@@ -331,7 +359,13 @@ impl<'a> Generator<'a> {
             match op {
                 "allset" | "allsetn" if !p.set.is_empty() => {
                     let value = if op == "allset" {
-                        self.value(&p.ty)
+                        if let Some(arg) = c.params.iter().find(|a| {
+                            a.name == p.name && a.name != *name && compatible(&a.ty, &p.ty)
+                        }) {
+                            arg.name.clone()
+                        } else {
+                            self.value(&p.ty)
+                        }
                     } else {
                         String::new()
                     };

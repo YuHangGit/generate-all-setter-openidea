@@ -269,3 +269,189 @@ class Example {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn virtual_dependency_and_indexed_type() {
+    use openidea_plugin::{Location, SymbolInfo};
+    let h = MockHost::install();
+    let s = "class Example {\n void f(){\n    |Remote remote = load();\n }\n}";
+    let (d, r) = doc(s, "java");
+    let uri = "jdt://contents/models.jar/Remote.class";
+    let loc = Location {
+        path: uri.into(),
+        range: r,
+    };
+    h.set_lsp_type_definition("/project", &d.path, r.start, vec![loc.clone()]);
+    h.set_lsp_document_symbols(
+        "/project",
+        uri,
+        vec![SymbolInfo {
+            name: "setCount(int)".into(),
+            kind: "method".into(),
+            container: Some("Remote".into()),
+            location: loc,
+        }],
+    );
+    assert!(java(s, "allset").contains("remote.setCount(0);"));
+    let path = "/project/model/src/demo/Remote.java";
+    h.add_file(path, "package demo; @Data class Remote { String value; }");
+    h.set_symbols(
+        "/project",
+        vec![SymbolInfo {
+            name: "Remote".into(),
+            kind: "class".into(),
+            container: None,
+            location: Location {
+                path: path.into(),
+                range: r,
+            },
+        }],
+    );
+    let (d, r) = doc(
+        "import demo.Remote;\nclass X {\n void f(Remote a){\n    a.allset|\n }\n}",
+        "java",
+    );
+    let items = GenerateAllSetter.completion_list(&d, r.start, None).items;
+    assert!(
+        items
+            .iter()
+            .any(|i| i.insert_text.contains("a.setValue(\"\");")),
+        "{items:?}"
+    );
+}
+#[test]
+fn ambiguous_classes_and_import() {
+    let h = MockHost::install();
+    h.add_file(
+        "/project/alpha/Remote.java",
+        "package alpha; @Data class Remote { int a; }",
+    );
+    h.add_file(
+        "/project/beta/Remote.java",
+        "package beta; @Data class Remote { int b; }",
+    );
+    let src = "class Example {\n void f(){\n  |Remote v = fetch();\n }\n}";
+    assert!(action(src, "java", "allset").is_err());
+    let out = java(&format!("import beta.Remote;\n{src}"), "allset");
+    assert!(out.contains("v.setB(0);"));
+    assert!(!out.contains("v.setA("));
+}
+#[test]
+fn manual_builder_and_lombok_prefix() {
+    let _h = MockHost::install();
+    let s = r#"class Box {
+  public static Builder builder(){return new Builder();}
+  static class Builder {
+    public Builder withName(String s) {return this;}
+    public Box build(){return new Box();}
+  }
+}
+class Example {
+ void f(){
+    |Box box = new Box();
+ }
+}"#;
+    let out = java(s, "allbuilder");
+    assert!(out.contains(".withName(\"\")"), "{out}");
+    let s = r#"@lombok.Builder(setterPrefix="with",builderMethodName="newBuilder",buildMethodName="create")
+class User { String name; }
+class Example {
+ void f(){
+    |User user = load();
+ }
+}"#;
+    let out = java(s, "allbuilder");
+    assert!(
+        out.contains("User.newBuilder()")
+            && out.contains(".withName(\"\")")
+            && out.contains(".create();"),
+        "{out}"
+    );
+}
+#[test]
+fn defaults_enum_and_parameter() {
+    let _h = MockHost::install();
+    let s = "enum Status { READY, BUSY }\n@Data class User { Status status; String name; List<String> labels; }\nclass X {\n void run(String name) {\n    User |u = new User();\n }\n}";
+    let out = java(s, "allset");
+    for expected in [
+        "u.setStatus(Status.READY);",
+        "u.setName(name);",
+        "u.setLabels(new ArrayList<>());",
+        "import java.util.ArrayList;",
+    ] {
+        assert!(out.contains(expected), "{out}")
+    }
+    for (ty, expr) in [
+        ("Map<String,List<Integer>>", "new HashMap<>()"),
+        ("Set<String>", "new HashSet<>()"),
+        ("Optional<User>", "Optional.empty()"),
+    ] {
+        let out = java(&format!("class X {{\n {ty} f() {{|}}\n}}"), "return");
+        assert!(out.contains(expr), "{out}")
+    }
+}
+#[test]
+fn fields_parameters_and_scope() {
+    let _h = MockHost::install();
+    let s = format!("{BEAN}\nclass Example {{\n    static User |sample = new User();\n}}");
+    assert!(java(&s, "allset").contains("static {\n        sample.setName"));
+    let s = format!("{BEAN}\nclass Example {{\n    void f(User |u) {{}}\n}}");
+    assert!(java(&s, "allset").contains("void f(User u) {\n        u.setName"));
+    let (d, r) = doc(
+        &format!(
+            "{BEAN}\nclass Example {{\n void f(User old) {{}}\n void run() {{\n    old.allset|\n }}\n}}"
+        ),
+        "java",
+    );
+    assert!(
+        GenerateAllSetter
+            .completion_list(&d, r.start, None)
+            .items
+            .is_empty()
+    );
+}
+#[test]
+fn cancellation_and_readonly() {
+    let h = MockHost::install();
+    let s = "class X {\nvoid go(){\n User u = load();\n}\n}";
+    h.open_editor("/project/X.java", "java", s, &[(2, 3, 2, 3)]);
+    h.answer_next_prompt(None);
+    assert_eq!(
+        GenerateAllSetter.run_command("generate", &h.invocation(), None),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(h.editor_text(), s);
+    let (d, r) = doc("class X {\nvoid go(){\n |User u = load()\n}\n}", "java");
+    assert!(GenerateAllSetter.code_actions(&d, r).is_empty());
+}
+
+#[test]
+fn setter_method_template() {
+    let h = MockHost::install();
+    let template = std::env::var("SETTER_SAMPLE")
+        .ok()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .unwrap_or_else(|| {
+            r##"#foreach($method in $theClass.methods)
+#if($method.name.startsWith("set"))
+#if($parameterType.equals("int"))
+#set($defaultValue="0")
+#elseif($parameterType.equals("boolean"))
+#set($defaultValue="false")
+#else
+#set($defaultValue="""""")
+#end
+$variableName.$method.name($defaultValue);
+#end
+#end"##
+                .into()
+        });
+    h.set_setting("template", &serde_json::to_string(&template).unwrap());
+    let out = java(&sample("User |copy = new User();"), "template");
+    assert!(
+        out.contains("copy.setAge(0);")
+            && out.contains("copy.setName(\"\");")
+            && out.contains("copy.setActive(false);"),
+        "{out}"
+    );
+}
