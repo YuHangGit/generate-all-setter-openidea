@@ -1,0 +1,8 @@
+{
+  "properties": {
+    "engine": {"type":"string","title":"Test framework","enum":["Auto","AssertJ","JUnit 5","JUnit 4","TestNG","JDK"],"default":"Auto"},
+    "guava": {"type":"boolean","title":"Use Guava collection factories","default":false},
+    "defaults": {"type":"string","title":"Default expressions by type (JSON)","default":"{}"},
+    "template": {"type":"string","title":"Custom generation template","default":"#foreach($field in $fields)$variableName.$field.setter($field.value);\n#end"}
+  }
+}

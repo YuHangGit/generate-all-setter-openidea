@@ -1,0 +1,6 @@
+/target/
+/dist/
+/.sdk/
+.DS_Store
+*.key
+.idea/

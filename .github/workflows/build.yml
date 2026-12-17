@@ -1,0 +1,76 @@
+name: Verify plugin
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Build run containing the unsigned package
+        type: string
+        required: true
+      signature:
+        description: Public Ed25519 signature of the checked package
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned OpenIDEA CLI
+        run: |
+          curl -fsSL --retry 3 https://github.com/l0ng-ai/openidea/releases/download/v0.1.60/openidea-plugin-linux-x86_64.gz -o "$RUNNER_TEMP/cli.gz"
+          echo "53625d2445b8737127d0f80c924d060c8e2700707df0242456b0ae20abf4a809  $RUNNER_TEMP/cli.gz" | sha256sum --check -
+          gzip -dc "$RUNNER_TEMP/cli.gz" > "$RUNNER_TEMP/openidea-plugin"
+          chmod +x "$RUNNER_TEMP/openidea-plugin"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+        with:
+          repository: l0ng-ai/openidea
+          ref: f18c9e997d31e658cfba4287756e738eab88f0a6
+          path: .upstream
+          sparse-checkout: sdk/rust/openidea-plugin
+          persist-credentials: false
+      - name: Test and build WebAssembly
+        if: github.event_name == 'push'
+        run: |
+          cp -R .upstream/sdk/rust/openidea-plugin .sdk
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add wasm32-wasip2
+          cargo test --locked
+          cargo build --release --locked --target wasm32-wasip2
+          mkdir -p dist package
+          cp target/wasm32-wasip2/release/generate_all_setter.wasm dist/plugin.wasm
+          openidea-plugin check .
+          openidea-plugin pack . --out package/yuhanggit.generate-all-setter-1.0.0.oiplugin
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: unsigned
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+          path: package
+      - name: Verify the publisher signature
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SIGNATURE: ${{ inputs.signature }}
+        run: |
+          python3 tests/attach_signature.py
+          openidea-plugin index package
+      - name: Check package
+        run: |
+          openidea-plugin check package/*.oiplugin
+          sha256sum package/*.oiplugin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event_name == 'push' && 'unsigned' || 'signed' }}
+          path: package/*.oiplugin
+          if-no-files-found: error

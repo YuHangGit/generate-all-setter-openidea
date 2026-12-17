@@ -1,0 +1,31 @@
+id = "yuhanggit.generate-all-setter"
+name = "GenerateAllSetter"
+version = "1.0.0"
+description = "Generate Java setters, getters, builder chains, DTO converters and test assertions in place. Includes five postfix completions and basic Kotlin and Groovy property support. Unofficial OpenIDEA port."
+authors = ["YuHangGit"]
+license = "GPL-2.0-or-later"
+homepage = "https://github.com/YuHangGit/generate-all-setter-openidea"
+categories = ["tools", "languages"]
+icon = "icon.svg"
+engines.openidea = "^1.23"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+required = ["project.read", "editor.read", "editor.write", "code.semantics"]
+
+[[contributes.providers]]
+kinds = ["completion", "code-actions"]
+languages = ["java", "kotlin", "groovy"]
+
+[[contributes.commands]]
+id = "generate"
+title = "GenerateAllSetter"
+when = "editorFocus"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "generate"
+when = "editorFocus"
+
+[contributes.settings]
+schema = "settings.schema.json"
